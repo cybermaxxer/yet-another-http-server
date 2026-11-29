@@ -8,8 +8,8 @@
 #include <string.h>
 #include <limits.h>
 #include <signal.h>
-
-
+#include <fcntl.h>
+#include <errno.h>
 void free_headers(Header *header) {
     while (header != NULL) { // iterate through the linked list of headers
         Header *next = header->next; // store the pointer to the next header
@@ -264,6 +264,21 @@ int parse_request(char *buffer, Request *request, ssize_t bytes_read) {
         return -1; // return -1 to indicate an error during request parsing
     }
 }
+int set_nonblocking(int fd){
+    int flags = fcntl(fd, F_GETFL, 0); // retrieve the current file status flags for the given file descriptor (fd) using fcntl() with the F_GETFL command
+    if (flags == -1) { // check if fcntl() returned -1, indicating an error occurred while retrieving the flags
+        perror("fcntl F_GETFL failed"); // print an error message to stderr describing the failure
+        return -1; // return -1 to indicate that setting non-blocking mode failed
+    }
+
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) { // set the file status flags for the given file descriptor (fd) to include O_NONBLOCK using fcntl() with the F_SETFL command
+        perror("fcntl F_SETFL failed"); // print an error message to stderr describing the failure
+        return -1; // return -1 to indicate that setting non-blocking mode failed
+    }
+
+    return 0; // return 0 to indicate that setting non-blocking mode was successful
+}
+
 int main() {
     int server_fd = socket(AF_INET, SOCK_STREAM, 0); //AF_INET for IPv4, SOCK_STREAM for TCP, 0 for default protocol
     if (server_fd < 0) {
@@ -287,13 +302,27 @@ int main() {
         exit(EXIT_FAILURE);
     }
     signal(SIGPIPE, SIG_IGN); // Ignore SIGPIPE signals to prevent the server from crashing when trying to write to a closed socket
+    // it basically tells the server to ignore the SIGPIPE signal, which is sent when a process tries to write to a socket that has been closed by the other end. By ignoring this signal, the server can handle such situations gracefully without crashing.
+    ClientConnection connections[MAX_CONNECTIONS] = {0}; // Array to hold information about active client connections, initialized to zero
+    set_nonblocking(server_fd); // Set the server socket to non-blocking mode
     while(1){
+        // CHECKPOINT: non-blocking server_fd + connections[] ready. NEXT: add epoll_create1 + epoll_ctl here, then swap while(1) to epoll_wait.
         struct sockaddr_in client_address; // create a new sockaddr_in structure to hold the client's address information
         socklen_t client_address_len = sizeof(client_address); //store the size of the client address structure in a variable of type socklen_t, which is used to specify the length of the address structure when calling accept()
-        int client_fd = accept(server_fd, (struct sockaddr *)&client_address, &client_address_len); //accept() waits for an incoming connection, and when a client connects, it fills in the client_address structure with the client's address information and returns a new socket file descriptor (client_fd) that can be used to communicate with the client.
-        if (client_fd < 0) { 
+        int client_fd = accept(server_fd, (struct sockaddr *)&client_address, &client_address_len);
+        if (client_fd < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                // queue is empty: no customers waiting at the door right now
+                usleep(100000);
+                continue;
+            }
+            if (errno == EINTR || errno == ECONNABORTED) {
+                // transient interruption or client hung up mid-handshake: skip and keep serving
+                continue;
+            }
+            // real error (e.g. out of file descriptors): log it without crashing active clients
             perror("accept failed");
-            exit(EXIT_FAILURE);
+            continue;
         }
 
         char buffer[BUFFER_SIZE] = {0}; //prepare a buffer to read the incoming data from the client, initializing it to zero to ensure it starts empty
