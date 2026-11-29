@@ -7,6 +7,8 @@
 #include <unistd.h>
 #include <string.h>
 #include <limits.h>
+#include <signal.h>
+
 
 void free_headers(Header *header) {
     while (header != NULL) { // iterate through the linked list of headers
@@ -284,6 +286,7 @@ int main() {
         perror("listen failed");
         exit(EXIT_FAILURE);
     }
+    signal(SIGPIPE, SIG_IGN); // Ignore SIGPIPE signals to prevent the server from crashing when trying to write to a closed socket
     while(1){
         struct sockaddr_in client_address; // create a new sockaddr_in structure to hold the client's address information
         socklen_t client_address_len = sizeof(client_address); //store the size of the client address structure in a variable of type socklen_t, which is used to specify the length of the address structure when calling accept()
@@ -300,7 +303,7 @@ int main() {
             ssize_t chunk_read = read(client_fd, buffer + bytes_read, BUFFER_SIZE - 1 - bytes_read); //read() reads data from the client socket into the buffer, appending any new bytes after what is already buffered
             if (chunk_read < 0) {
                 perror("read failed");
-                exit(EXIT_FAILURE);
+                break;
             }
             if (chunk_read == 0) {
                 break;
@@ -317,8 +320,9 @@ int main() {
         if (bytes_read == 0 || request_state == 1) {
             request_state = -1;
         }
-        printf("Received message: %s\n", buffer);
-        Request request; //create a Request structure to hold the parsed HTTP request data
+
+        Request request = {0}; //create a Request structure to hold the parsed HTTP request data
+
         int isGoodRequest = request_state == 0 ? parse_request(buffer, &request, bytes_read) : -1; //parse the raw HTTP request data once the accumulated bytes are enough for a complete request
         if (isGoodRequest == -1) { //check if the request parsing failed (isGoodRequest is -1), indicating a bad request
             const char response[] = "HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\n\r\nBad Request"; //prepare a simple HTTP response to send back to the client, indicating a bad request (400 Bad Request) and including a message body ("Bad Request") with the appropriate Content-Length header
