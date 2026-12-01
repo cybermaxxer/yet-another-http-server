@@ -2,24 +2,30 @@
 #define SERVER_H
 
 #include <sys/types.h>
-#include <fcntl.h>
 #include <time.h>
-#include <sys/epoll.h>
 
 #define PORT 8080
-#define MAX_CLIENTS 10 // how many completed tcp handshakes kernel can hold in line before we call accept
+#define MAX_CLIENTS 10 // listen() backlog hint: connections waiting for accept(), not active clients
 #define BUFFER_SIZE 1024
 #define IP "127.0.0.1"
-#define MAX_CONNECTIONS 1024 //total number of active connections the server can handle at once, including both active and idle connections
-#define MAX_EVENTS 10 // maximum number of events that can be returned by epoll_wait in a single call, representing the maximum number of file descriptors that can be processed at once
-// each file descriptor can represent a client connection, a listening socket, or any other type of file descriptor that the server is monitoring for events
+#define MAX_CONNECTIONS 1024 // largest file descriptor tracked by the fd-indexed connection table
+#define MAX_EVENTS 10 // maximum ready descriptors returned by one epoll_wait() call
+
+/*
+ * Per-client state lives in the process, while the kernel owns the socket's
+ * TCP buffers and connection state. This implementation indexes this table by
+ * file descriptor, so MAX_CONNECTIONS is a descriptor limit, not a promise
+ * about how many clients the OS can support.
+ */
 typedef struct ClientConnection {
-    int fd; // file descriptor for the client socket
-    time_t last_active; // timestamp of the last activity from the client
-    ssize_t bytes_read; // number of bytes read from the client
-    char buffer[BUFFER_SIZE]; // buffer to store incoming data from the client
+    int fd;
+    time_t last_active;
+    ssize_t bytes_read;
+    char buffer[BUFFER_SIZE];
 } ClientConnection;
 
+/* Parser states describe which part of the HTTP/1.1 request line or headers
+ * the byte-at-a-time parser expects to see next. */
 typedef enum {
     STATE_METHOD,
     STATE_PATH,
@@ -45,6 +51,11 @@ typedef struct request {
     char *body;
 } Request;
 
+/*
+ * Header nodes are heap-allocated, but their key/value strings point into the
+ * caller's mutable request buffer. Keep that buffer alive while using Request;
+ * release the nodes with free_headers() when finished.
+ */
 void free_headers(Header *header);
 int parse_request(char *buffer, Request *request, ssize_t bytes_read);
 
